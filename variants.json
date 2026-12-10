@@ -1,0 +1,5 @@
+[
+  { "id": "a", "name": "Threema A", "icon_bg": "#1E5BD8" },
+  { "id": "b", "name": "Threema B", "icon_bg": "#D81E5B" },
+  { "id": "c", "name": "Threema C", "icon_bg": "#E0A800" }
+]
