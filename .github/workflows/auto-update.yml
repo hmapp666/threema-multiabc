@@ -1,0 +1,98 @@
+name: Auto-Update from Threema
+
+# Checks daily for a new Threema Android release on GitHub. If there is one,
+# it first test-applies the patch for every variant, then raises UPSTREAM_TAG
+# in upstream.env:
+#   - default: as a Pull Request (you merge it -> build starts)
+#   - repository variable AUTO_MERGE=true: directly on main + build starts
+
+on:
+  schedule:
+    - cron: "17 4 * * *" # daily 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: auto-update
+
+env:
+  UPSTREAM: https://github.com/threema-ch/threema-android.git
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Find latest Threema release
+        id: up
+        run: |
+          source upstream.env
+          latest=$(git ls-remote --tags --refs "$UPSTREAM" \
+            | awk '{print $2}' | sed 's#^refs/tags/##' \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$' | sort -V | tail -n1)
+          test -n "$latest"
+          echo "current=$UPSTREAM_TAG latest=$latest"
+          echo "current=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          newest=$(printf '%s\n%s\n' "$UPSTREAM_TAG" "$latest" | sort -V | tail -n1)
+          if [ "$latest" != "$UPSTREAM_TAG" ] && [ "$newest" = "$latest" ]; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Up to date."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test-apply patch for every variant
+        if: steps.up.outputs.new == 'true'
+        run: |
+          git clone --depth 1 --branch "${{ steps.up.outputs.latest }}" "$UPSTREAM" upstream
+          jq -c '.[]' variants.json | while read -r v; do
+            git -C upstream checkout -q -- .
+            python3 -I scripts/patch_libre_clone.py upstream \
+              --id "$(jq -r .id <<<"$v")" --name "$(jq -r .name <<<"$v")" \
+              --icon-bg "$(jq -r '.icon_bg // empty' <<<"$v")"
+          done
+          rm -rf upstream
+
+      - name: Raise UPSTREAM_TAG
+        if: steps.up.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD: ${{ steps.up.outputs.current }}
+          NEW: ${{ steps.up.outputs.latest }}
+          AUTO_MERGE: ${{ vars.AUTO_MERGE }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          sed -i "s/^UPSTREAM_TAG=.*/UPSTREAM_TAG=$NEW/" upstream.env
+          msg="Update Threema $OLD -> $NEW"
+          notes="https://github.com/threema-ch/threema-android/tree/$NEW"
+
+          if [ "$AUTO_MERGE" = "true" ]; then
+            git commit -am "$msg"
+            git push origin HEAD:main
+            # Pushes made with GITHUB_TOKEN do not trigger workflows, so start the build explicitly.
+            gh workflow run build.yml --ref main
+          else
+            branch="update/$NEW"
+            if gh pr list --head "$branch" --state open --json number -q '.[0].number' | grep -q .; then
+              echo "PR for $NEW already open."
+              exit 0
+            fi
+            git switch -c "$branch"
+            git commit -am "$msg"
+            git push -f origin "$branch"
+            gh pr create --base main --head "$branch" --title "$msg" \
+              --body "Neue Threema-Version **$NEW** (bisher $OLD). Der Patch wurde für alle Varianten erfolgreich testweise angewendet.
+
+          Nach dem Merge startet der Build automatisch.
+
+          Upstream-Code: $notes"
+          fi
