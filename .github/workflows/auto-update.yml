@@ -57,7 +57,8 @@ jobs:
             git -C upstream checkout -q -- .
             python3 -I scripts/patch_libre_clone.py upstream \
               --id "$(jq -r .id <<<"$v")" --name "$(jq -r .name <<<"$v")" \
-              --icon-bg "$(jq -r '.icon_bg // empty' <<<"$v")"
+              --icon-bg "$(jq -r '.icon_bg // empty' <<<"$v")" \
+              --abis "${{ vars.ABIS || 'arm64-v8a' }}"
           done
           rm -rf upstream
 

@@ -98,8 +98,10 @@ jobs:
           docker system prune -af
           df -h /
 
-      # Runners for private repos have only ~7 GB RAM, Threema's Gradle config asks
-      # for a 6 GB heap plus Kotlin daemon and R8 -> the daemon gets OOM-killed.
+      # Runners for private repos have only 2 CPUs / ~7 GB RAM. Threema's build asks
+      # for a 6 GB Gradle heap plus Kotlin daemon, R8 and Rust LTO builds.
+      # Swap + lower limits + building only the ABIs in vars.ABIS (default arm64-v8a)
+      # keep it within bounds.
       - name: Add swap space
         run: |
           free -h
@@ -109,6 +111,8 @@ jobs:
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
+          # only swap under real pressure, keep the runner agent responsive
+          sudo sysctl -w vm.swappiness=30
           free -h
 
       - name: Limit Gradle memory
@@ -120,12 +124,24 @@ jobs:
             echo "org.gradle.workers.max=2"
             echo "org.gradle.parallel=false"
           } >> gradle.properties
+          # Rust (libthreema, LTO): max 2 parallel compiler jobs
+          printf '\n[build]\njobs = 2\n' >> domain/libthreema/.cargo/config.toml
+          # Cap the build container so the GitHub runner agent always keeps some CPU
+          # and RAM (otherwise: "runner lost communication with the server").
+          cpus=$(awk -v n="$(nproc)" 'BEGIN { c = n - 0.5; if (c < 1) c = 1; print c }')
+          mem_mb=$(awk '/MemTotal/ { m = int($2 / 1024) - 1536; if (m < 3072) m = 3072; print m }' /proc/meminfo)
+          limits="--cpus=$cpus --memory=${mem_mb}m --memory-swap=$((mem_mb + 16384))m"
+          grep -q 'run_command="docker run --rm"' scripts/build-release.sh \
+            || { echo "::error::docker run line in build-release.sh changed"; exit 1; }
+          sed -i "s|run_command=\"docker run --rm\"|run_command=\"docker run --rm $limits\"|" scripts/build-release.sh
+          grep -n 'run_command="docker run' scripts/build-release.sh
           grep -E 'jvmargs|workers|parallel' gradle.properties
 
       - name: Patch package name, label and icon
         run: |
           python3 -I scripts/patch_libre_clone.py upstream \
-            --id "${{ matrix.id }}" --name "${{ matrix.name }}" ${{ matrix.icon_bg && format('--icon-bg "{0}"', matrix.icon_bg) || '' }}
+            --id "${{ matrix.id }}" --name "${{ matrix.name }}" ${{ matrix.icon_bg && format('--icon-bg "{0}"', matrix.icon_bg) || '' }} \
+            --abis "${{ vars.ABIS || 'arm64-v8a' }}"
           git -C upstream diff --stat
 
       - name: Build (Threema's reproducible Docker build, libre variant)
@@ -157,6 +173,7 @@ jobs:
           pkg=$("$BT/aapt2" dump badging "$OUT" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
           [ "$pkg" = "ch.threema.app.libre.${{ matrix.id }}" ] \
             || { echo "::error::Unexpected package name $pkg"; exit 1; }
+          echo "Native libs in APK:"; unzip -l "$OUT" | grep -o 'lib/[^/]*/' | sort -u
           sha256sum "$OUT"
 
       - uses: actions/upload-artifact@v4
