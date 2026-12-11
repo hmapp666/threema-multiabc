@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 PACKAGE_PREFIX = "ch.threema.app.libre."
+ABI_TO_RUST = {"arm64-v8a": "arm64", "armeabi-v7a": "arm", "x86_64": "x86_64", "x86": "x86"}
 
 
 def find_block(text: str, header: str) -> tuple[int, int]:
@@ -49,6 +50,9 @@ def main() -> None:
     ap.add_argument("--id", required=True, help="package suffix, e.g. 'a'")
     ap.add_argument("--name", required=True, help="label on the home screen")
     ap.add_argument("--icon-bg", help="icon background colour, e.g. '#1E5BD8'")
+    ap.add_argument("--abis", default="",
+                    help="comma-separated Android ABIs to build, e.g. 'arm64-v8a' "
+                         "(default: all four upstream ABIs). Fewer ABIs = much lighter build.")
     args = ap.parse_args()
 
     if not re.fullmatch(r"[a-z][a-z0-9_]*", args.id):
@@ -71,7 +75,23 @@ def main() -> None:
                      f'appName = "{args.name}"', "appName")
     block = sub_once(block, r'stringBuildConfigField\("MEDIA_PATH", "ThreemaLibre"\)',
                      f'stringBuildConfigField("MEDIA_PATH", "{media_path}")', "MEDIA_PATH")
-    gradle.write_text(text[:start] + block + text[end:], encoding="utf-8")
+    text = text[:start] + block + text[end:]
+
+    abis = [a.strip() for a in args.abis.split(",") if a.strip()]
+    if abis:
+        unknown = [a for a in abis if a not in ABI_TO_RUST]
+        if unknown:
+            sys.exit(f"unknown ABI(s) {unknown}; allowed: {', '.join(ABI_TO_RUST)}")
+        # Rust targets for libthreema (rust-android plugin) ...
+        rust = ", ".join(f'"{ABI_TO_RUST[a]}"' for a in abis)
+        text = sub_once(text, r'targets = listOf\("x86_64", "arm64", "arm", "x86"\)',
+                        f"targets = listOf({rust})", "cargo targets")
+        # ... and the ABIs packaged into the APK.
+        inc = ", ".join(f'"{a}"' for a in abis)
+        text = sub_once(text, r'include\("armeabi-v7a", "x86", "arm64-v8a", "x86_64"\)',
+                        f"include({inc})", "ABI splits")
+
+    gradle.write_text(text, encoding="utf-8")
 
     if args.icon_bg:
         colors = args.repo / "app" / "src" / "main" / "res" / "values" / "colors.xml"
@@ -80,7 +100,8 @@ def main() -> None:
                          f'<color name="ic_launcher_background">{args.icon_bg}</color>', "icon colour")
         colors.write_text(ctext, encoding="utf-8")
 
-    print(f"patched: package={app_id} name={args.name!r} media={media_path} icon_bg={args.icon_bg or 'unchanged'}")
+    print(f"patched: package={app_id} name={args.name!r} media={media_path} "
+          f"icon_bg={args.icon_bg or 'unchanged'} abis={args.abis or 'all'}")
 
 
 if __name__ == "__main__":
