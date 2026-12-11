@@ -60,6 +60,8 @@ Jede selbst gebaute App braucht einen eigenen **Threema-Shop-Lizenzschlüssel**.
    - `KEYSTORE_PASSWORD`
    - `KEY_ALIAS`: `threema-multiabc`
    - `KEY_PASSWORD`
+   - `ARCHIVE_PASSWORD`: langes Zufallspasswort (mind. 16 Zeichen). Damit werden die APKs
+     verschlüsselt (7z, AES-256), bevor sie irgendwo abgelegt werden. Das Repo darf deshalb öffentlich sein.
 4. Unter **Settings → Actions → General → Workflow permissions**:
    „Read and write permissions“ und **„Allow GitHub Actions to create and approve pull requests“** aktivieren.
 5. Optional unter **Settings → Secrets and variables → Actions → Variables**: `AUTO_MERGE` = `true`.
@@ -73,6 +75,12 @@ Jede selbst gebaute App braucht einen eigenen **Threema-Shop-Lizenzschlüssel**.
    Die APKs heißen `ch.threema.app.libre.a-<Version>.apk` usw.
 9. Apps installieren, Shop-Lizenzschlüssel eingeben, ID anlegen oder per Threema Safe wiederherstellen.
 10. Für alle Threema-Apps die Akkuoptimierung abschalten.
+
+## APKs herunterladen und verteilen
+
+Im Release liegen nur verschlüsselte Archive `ch.threema.app.libre.<id>-<version>.apk.7z`.
+Herunterladen, mit [7-Zip](https://www.7-zip.org) und `ARCHIVE_PASSWORD` entpacken, die APK verteilen
+(z. B. per MDM). Ohne Passwort sind weder Inhalt noch Dateinamen im Archiv lesbar.
 
 ## Alltag
 
