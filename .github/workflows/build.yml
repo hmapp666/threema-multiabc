@@ -98,6 +98,30 @@ jobs:
           docker system prune -af
           df -h /
 
+      # Runners for private repos have only ~7 GB RAM, Threema's Gradle config asks
+      # for a 6 GB heap plus Kotlin daemon and R8 -> the daemon gets OOM-killed.
+      - name: Add swap space
+        run: |
+          free -h
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
+      - name: Limit Gradle memory
+        run: |
+          cd upstream
+          sed -i 's/^org.gradle.jvmargs=.*/org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8/' gradle.properties
+          {
+            echo "kotlin.daemon.jvmargs=-Xmx2g"
+            echo "org.gradle.workers.max=2"
+            echo "org.gradle.parallel=false"
+          } >> gradle.properties
+          grep -E 'jvmargs|workers|parallel' gradle.properties
+
       - name: Patch package name, label and icon
         run: |
           python3 -I scripts/patch_libre_clone.py upstream \
