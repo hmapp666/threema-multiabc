@@ -151,11 +151,56 @@ jobs:
             --abis "${{ vars.ABIS || 'arm64-v8a' }}"
           git -C upstream diff --stat
 
+      # Gradle downloads (dependencies + Gradle itself) are kept between runs, so
+      # Maven Central is hit far less often (it answers GitHub runners with
+      # "429 Too Many Requests" from time to time).
+      - name: Restore Gradle download cache
+        uses: actions/cache@v4
+        with:
+          path: ~/threema-gradle-home
+          key: gradle-${{ needs.setup.outputs.upstream_tag }}-${{ matrix.id }}
+          restore-keys: |
+            gradle-${{ needs.setup.outputs.upstream_tag }}-
+            gradle-
+
+      - name: Use the cache inside the build container
+        run: |
+          mkdir -p "$HOME/threema-gradle-home"
+          # container user's HOME is /home -> Gradle user home is /home/.gradle
+          python3 -I - upstream/scripts/build-release.sh "$HOME/threema-gradle-home" <<'PY'
+          import sys
+          path, cache = sys.argv[1], sys.argv[2]
+          text = open(path).read()
+          anchor = 'run_command+=" -v \\"$DIR/..\\":/code"\n'
+          if text.count(anchor) != 1:
+              sys.exit("::error::docker volume line in build-release.sh changed")
+          mount = f'    run_command+=" -v \\"{cache}\\":/home/.gradle"\n'
+          text = text.replace(anchor, anchor + mount)
+          open(path, "w").write(text)
+          PY
+          grep -n 'run_command+=" -v' upstream/scripts/build-release.sh
+
       - name: Build (Threema's reproducible Docker build, libre variant)
         run: |
           cd upstream
-          ./scripts/build-release.sh -v libre_private -b --no-image-export \
-            --i-accept-the-android-sdk-license -o ../out
+          # Spread the three parallel jobs a little to be gentler on Maven Central.
+          sleep $(( ${{ strategy.job-index }} * 90 ))
+          for attempt in 1 2 3 4; do
+            rm -rf ../out
+            if ./scripts/build-release.sh -v libre_private -b --no-image-export \
+                 --i-accept-the-android-sdk-license -o ../out 2>&1 | tee build.log; then
+              exit 0
+            fi
+            if grep -qE '429|Too Many Requests|Could not GET|Could not resolve|Connection reset|timed out' build.log \
+               && [ "$attempt" -lt 4 ]; then
+              wait=$(( attempt * 240 ))
+              echo "::warning::Download problem (attempt $attempt) - retrying in $wait s"
+              sleep "$wait"
+            else
+              echo "::error::Build failed (attempt $attempt)"
+              exit 1
+            fi
+          done
 
       - name: Sign APK
         env:
