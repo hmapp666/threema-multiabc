@@ -4,6 +4,11 @@ name: Build and release
 # upstream.env, signs them, checks that each one installs as an update over the
 # previous release and publishes all of them in one GitHub release.
 #
+# The repository may be PUBLIC: APKs are therefore never stored unencrypted.
+# Right after signing, each APK is packed into an AES-256 encrypted 7z archive
+# (password = secret ARCHIVE_PASSWORD, file names encrypted too). Only these
+# archives are uploaded as artifacts and release assets.
+#
 # Starts automatically when upstream.env, variants.json or the scripts change on
 # main (e.g. after merging an auto-update PR), or manually via "Run workflow".
 
@@ -49,10 +54,12 @@ jobs:
           KP: ${{ secrets.KEYSTORE_PASSWORD }}
           KA: ${{ secrets.KEY_ALIAS }}
           KEYP: ${{ secrets.KEY_PASSWORD }}
+          AP: ${{ secrets.ARCHIVE_PASSWORD }}
         run: |
-          for v in KS KP KA KEYP; do
-            [ -n "${!v}" ] || { echo "::error::Signing secret missing (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) - see README"; exit 1; }
+          for v in KS KP KA KEYP AP; do
+            [ -n "${!v}" ] || { echo "::error::Secret missing (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD, ARCHIVE_PASSWORD) - see README"; exit 1; }
           done
+          [ "${#AP}" -ge 16 ] || { echo "::error::ARCHIVE_PASSWORD must have at least 16 characters"; exit 1; }
 
       - name: Read configuration
         id: cfg
@@ -81,7 +88,7 @@ jobs:
     name: Build ${{ matrix.name }}
     needs: setup
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
@@ -176,12 +183,24 @@ jobs:
           echo "Native libs in APK:"; unzip -l "$OUT" | grep -o 'lib/[^/]*/' | sort -u
           sha256sum "$OUT"
 
+      - name: Encrypt APK (never store it unencrypted)
+        env:
+          ARCHIVE_PASSWORD: ${{ secrets.ARCHIVE_PASSWORD }}
+        run: |
+          command -v 7z >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq 7zip; }
+          mkdir -p encrypted
+          for f in signed/*.apk; do
+            7z a -t7z -mhe=on -mx=1 -p"$ARCHIVE_PASSWORD" "encrypted/$(basename "$f").7z" "$f" >/dev/null
+          done
+          rm -rf signed aligned.apk out
+          ls -l encrypted
+
       - uses: actions/upload-artifact@v4
         with:
           name: apk-${{ matrix.id }}
-          path: signed/*.apk
+          path: encrypted/*.apk.7z
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   release:
     needs: [setup, build]
@@ -193,7 +212,18 @@ jobs:
         with:
           pattern: apk-*
           merge-multiple: true
-          path: apks
+          path: encrypted
+
+      - name: Decrypt APKs for the checks (stay on this runner only)
+        env:
+          ARCHIVE_PASSWORD: ${{ secrets.ARCHIVE_PASSWORD }}
+        run: |
+          command -v 7z >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq 7zip; }
+          mkdir -p apks
+          for f in encrypted/*.apk.7z; do
+            7z e -y -p"$ARCHIVE_PASSWORD" -oapks "$f" >/dev/null
+          done
+          ls -l encrypted apks
 
       - name: All variants built?
         env:
@@ -207,10 +237,16 @@ jobs:
       - name: Check that APKs install as updates over the previous release
         env:
           GH_TOKEN: ${{ github.token }}
+          ARCHIVE_PASSWORD: ${{ secrets.ARCHIVE_PASSWORD }}
         run: |
-          mkdir -p previous
+          mkdir -p previous-enc previous
           if gh release view --json tagName >/dev/null 2>&1; then
-            gh release download --pattern '*.apk' --dir previous
+            gh release download --pattern '*.apk.7z' --dir previous-enc || true
+            for f in previous-enc/*.apk.7z; do
+              [ -e "$f" ] || continue
+              7z e -y -p"$ARCHIVE_PASSWORD" -oprevious "$f" >/dev/null \
+                || { echo "::error::Cannot decrypt previous release - was ARCHIVE_PASSWORD changed?"; exit 1; }
+            done
           else
             echo "No previous release - first build."
           fi
@@ -225,6 +261,8 @@ jobs:
           {
             echo "Threema **$UPSTREAM_TAG** (libre flavor), source: https://github.com/threema-ch/threema-android/tree/$UPSTREAM_TAG"
             echo
+            echo "APKs are in encrypted 7z archives (AES-256). Open with 7-Zip and the archive password."
+            echo
             echo "| App | Package | SHA-256 |"
             echo "|---|---|---|"
             jq -c '.[]' variants.json | while read -r v; do
@@ -235,5 +273,9 @@ jobs:
           } > notes.md
           draft=""
           [ "${{ inputs.draft }}" = "true" ] && draft="--draft"
-          gh release create "$TAG" apks/*.apk $draft --target "$GITHUB_SHA" \
+          # Safety net: only encrypted archives may ever be published.
+          if find encrypted -type f ! -name '*.apk.7z' | grep -q .; then
+            echo "::error::Refusing to publish unencrypted files"; exit 1
+          fi
+          gh release create "$TAG" encrypted/*.apk.7z $draft --target "$GITHUB_SHA" \
             --title "Threema $UPSTREAM_TAG${TAG#"v$UPSTREAM_TAG"}" --notes-file notes.md
