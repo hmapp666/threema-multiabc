@@ -76,11 +76,6 @@ Jede selbst gebaute App braucht einen eigenen **Threema-Shop-Lizenzschlüssel**.
 9. Apps installieren, Shop-Lizenzschlüssel eingeben, ID anlegen oder per Threema Safe wiederherstellen.
 10. Für alle Threema-Apps die Akkuoptimierung abschalten.
 
-## APKs herunterladen und verteilen
-
-Im Release liegen nur verschlüsselte Archive `ch.threema.app.libre.<id>-<version>.apk.7z`.
-Herunterladen, mit [7-Zip](https://www.7-zip.org) und `ARCHIVE_PASSWORD` entpacken, die APK verteilen
-(z. B. per MDM). Ohne Passwort sind weder Inhalt noch Dateinamen im Archiv lesbar.
 
 ## Alltag
 
